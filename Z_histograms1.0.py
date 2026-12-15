@@ -202,6 +202,45 @@ with st.sidebar:
         use_container_width=True
     )
 
+    # --- Reference ---
+    st.markdown("---")
+    with st.popover("📚 Cite this Software", use_container_width=True):
+        st.markdown("**If you use this software, please cite it as below:**")
+        
+        st.markdown(
+            "Gonzalez-Silvera, D. (2026). *Nanoparticle Histogram Analyzer* (Version 1.0.0) [Computer software]. "
+            "[GitHub](https://github.com/Dagoshi85R/nanoparticle-histogram-analyzer) | "
+            "[ORCID](https://orcid.org/0000-0002-0278-5724)"
+        )
+        
+        tab_bib, tab_cff = st.tabs(["BibTeX", "CFF"])
+        with tab_bib:
+            st.code(
+"""@software{Gonzalez-Silvera_Nanoparticle_Histogram_Analyzer_2026,
+  author  = {Gonzalez-Silvera, Daniel},
+  title   = {{Nanoparticle Histogram Analyzer}},
+  version = {1.0.0},
+  year    = {2026},
+  month   = dec,
+  url     = {https://github.com/Dagoshi85R/nanoparticle-histogram-analyzer}
+}""",
+                language="bibtex"
+            )
+        with tab_cff:
+            st.code(
+"""cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+authors:
+  - family-names: "Gonzalez-Silvera"
+    given-names: "Daniel"
+    orcid: "https://orcid.org/0000-0002-0278-5724"
+title: "Nanoparticle Histogram Analyzer"
+version: 1.0.0
+date-released: 2026-12-15
+url: "https://github.com/Dagoshi85R/nanoparticle-histogram-analyzer" """,
+                language="yaml"
+            )
+
 
 # --- Helper Functions ---
 
