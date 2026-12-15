@@ -1421,246 +1421,208 @@ else:
     # ==========================================
     with tab4:
         st.header("Advanced Population Analysis")
-        st.markdown("This module calculates GMM sub-populations, stats, and positivity rates for activated channels.")
+        st.markdown("This module calculates GMM sub-populations, stats, and positivity rates for a selected sample.")
         
         if not processed_data['Size']:
             st.warning("No 'Size' measurement files detected.")
         else:
-            available_gmm_channels = list(processed_data['Size'].keys())
-            active_gmm_channels = st.multiselect("Select Channels for GMM Analysis:", available_gmm_channels, default=available_gmm_channels, key="gmm_toggle")
-            
-            col_set1, col_set2 = st.columns([1, 3])
-            with col_set1:
-                max_pops = st.number_input("Max Populations to Test", 1, 6, 4, key="gmm_maxpops")
-                gmm_bin_width = st.slider("GMM Histogram Bin Width (nm)", min_value=1, max_value=50, value=10, step=1, key="gmm_binwidth")
-                gmm_x_max = st.number_input("GMM X-Axis Max", 100, 2000, 500, key="gmm_xmax")
-                run_gmm_btn = st.button("🚀 Run Population Analysis", use_container_width=True)
-            
-            if run_gmm_btn:
-                st.session_state['gmm_run'] = True
+            def get_clean_sample_name(label, ch):
+                if label.startswith(f"{ch} - "):
+                    return label[len(f"{ch} - "):]
+                elif label.startswith(f"{ch} (") and label.endswith(")"):
+                    return label[len(f"{ch} ("):-1]
+                return label
 
-            if st.session_state.get('gmm_run', False) and active_gmm_channels:
-                with st.spinner("Calculating Gaussian Mixture Models... Please wait."):
-                    gmm_results = {}
-                    master_feature_col = None
-                    
-                    for ch in active_gmm_channels:
-                        active_items = [i for i in processed_data['Size'][ch] if i['active']]
-                        if not active_items: continue
-                        
-                        df_clean = pd.concat([i['df'] for i in active_items], ignore_index=True)
-                        base_color = active_items[0]['color']
-                        filenames_used = [i['filename'] for i in active_items]
-                        
-                        feature_col = find_data_column(df_clean, ['particle size', 'size', 'diameter'])
-                        if not feature_col: continue
-                        if master_feature_col is None: master_feature_col = feature_col
-                        
-                        df_clean = df_clean.dropna(subset=[feature_col]).copy()
-                        df_clean = df_clean[df_clean[feature_col] > 0]
-                        if df_clean.empty: continue
-                        
-                        X_log = np.log(df_clean[[feature_col]].values)
-                        bic_scores, models = [], []
-                        for n in range(1, max_pops + 1):
-                            gmm = GaussianMixture(n_components=n, random_state=42)
-                            gmm.fit(X_log)
-                            bic_scores.append(gmm.bic(X_log))
-                            models.append(gmm)
-                            
-                        best_n = np.argmin(bic_scores) + 1
-                        df_clean['Population'] = models[best_n - 1].predict(X_log) + 1
-                        total_particles = len(df_clean)
-                        
-                        summary = df_clean.groupby('Population')[feature_col].agg(
-                            Mean='mean', Median=np.median, Mode=calculate_stable_mode, 
-                            SD='std', MAD=get_mad, Count='count', Span=get_span, FWHM=get_fwhm_from_kde
-                        )
-                        summary['Percentage (%)'] = (summary['Count'] / total_particles) * 100
-                        
-                        summary['Mean (nm)'] = summary['Mean'].round(1)
-                        summary['Median (nm)'] = summary['Median'].round(1)
-                        summary['Mode (nm)'] = summary['Mode'].round(1)
-                        summary['SD (nm)'] = summary['SD'].round(1)
-                        summary['MAD (nm)'] = summary['MAD'].round(1)
-                        summary['Span'] = summary['Span'].round(3)
-                        summary['FWHM (nm)'] = summary['FWHM'].round(1)
-                        summary = summary.drop(columns=['Mean', 'Median', 'Mode', 'SD', 'MAD', 'FWHM']).reset_index()
-                        summary.insert(0, 'Channel', ch)
-                        
-                        gmm_results[ch] = {
-                            'df': df_clean, 'summary': summary, 'bic': bic_scores, 
-                            'best_n': best_n, 'color': base_color, 'filenames': filenames_used,
-                            'feature_col': feature_col
-                        }
-                    
-                    if not gmm_results:
-                        st.warning("No active valid particles found for selected channels.")
-                    else:
-                        global_stats_list = []
-                        scatter_data = gmm_results['Scatter']['df'][gmm_results['Scatter']['feature_col']].dropna() if 'Scatter' in gmm_results else None
-                        
-                        for ch, res in gmm_results.items():
-                            f_col = res['feature_col']
-                            ch_data = res['df'][f_col].dropna()
-                            ch_count = len(ch_data)
-                            ch_median = ch_data.median()
-                            pos_rate_str = "N/A"
-                            stat_results = {}
-                            
-                            if ch != 'Scatter' and scatter_data is not None:
-                                pos_rate = (ch_count / len(scatter_data)) * 100
-                                pos_rate_str = f"{pos_rate:.1f}%*"
-                                stat_results = run_stats_comparisons(scatter_data, ch_data)
-                            
-                            global_row = {'Channel': ch, 'Total Particle Count': ch_count, 'Global Median Size (nm)': round(ch_median, 2), 'Positivity Rate': pos_rate_str}
-                            global_row.update(stat_results)
-                            global_stats_list.append(global_row)
-                        
-                        st.markdown("### 📊 Global Overview")
-                        if len(gmm_results) > 1: st.caption("* Positivity rate is calculated by particle count ratios, not true co-localization.")
-                        st.dataframe(pd.DataFrame(global_stats_list), use_container_width=True)
-                        
-                        st.markdown("### 🧬 Sub-Population Details")
-                        for ch in gmm_results:
-                            st.markdown(f"**{ch} Channel Breakdown:**")
-                            st.dataframe(gmm_results[ch]['summary'], use_container_width=True)
-                        
-                        min_val_ext, max_val_ext = 0, gmm_x_max
-                        x_vals_ext = np.linspace(min_val_ext, max_val_ext, 500)
-                        master_curves = pd.DataFrame({'Hydrodynamic Diameter (nm)': x_vals_ext})
-                        bins_ext = np.arange(min_val_ext, max_val_ext + gmm_bin_width, gmm_bin_width)
-                        master_hists = pd.DataFrame({'Bin_Start (nm)': bins_ext[:-1], 'Bin_End (nm)': bins_ext[1:]})
-                        
-                        for ch, res in gmm_results.items():
-                            df_ch, f_col, best_n = res['df'], res['feature_col'], res['best_n']
-                            if len(df_ch) > 1: master_curves[f'{ch}_Total_Density'] = gaussian_kde(df_ch[f_col])(x_vals_ext) * len(df_ch)
-                            master_hists[f'{ch}_Total_Count'], _ = np.histogram(df_ch[f_col], bins=bins_ext)
-                            for pop in range(1, best_n + 1):
-                                pop_data = df_ch[df_ch['Population'] == pop][f_col]
-                                if len(pop_data) > 1: master_curves[f'{ch}_Pop_{pop}_Density'] = gaussian_kde(pop_data)(x_vals_ext) * len(pop_data)
-                                counts_pop, _ = np.histogram(pop_data, bins=bins_ext)
-                                master_hists[f'{ch}_Pop_{pop}_Count'] = counts_pop
+            # Build ordered list of unique active sample names across all Size channels
+            sample_options = []
+            for ch_items in processed_data['Size'].values():
+                for item in ch_items:
+                    if item['active']:
+                        s_name = get_clean_sample_name(item['label'], next((c for c, lst in processed_data['Size'].items() if item in lst), ""))
+                        if s_name not in sample_options:
+                            sample_options.append(s_name)
 
-                        first_ch = list(gmm_results.keys())[0]
-                        dynamic_excel_name = f"{gmm_results[first_ch]['filenames'][0].replace('.zip', '')}_Population_Analysis.xlsx"
-                        excel_buffer = io.BytesIO()
-                        with pd.ExcelWriter(excel_buffer, engine='openpyxl') as writer:
-                            pd.concat([pd.DataFrame(global_stats_list), pd.DataFrame({'Channel': ['*Positivity result not based on colocalization analysis']})], ignore_index=True).to_excel(writer, sheet_name='1_Global_Stats', index=False)
-                            pd.concat([res['summary'] for res in gmm_results.values()], ignore_index=True).to_excel(writer, sheet_name='2_Population_Summary', index=False)
-                            master_bic = pd.DataFrame({'Number of Populations Tested': range(1, max_pops + 1)})
-                            for ch, res in gmm_results.items(): master_bic[f'{ch} BIC Score'] = res['bic']
-                            master_bic.to_excel(writer, sheet_name='3_BIC_Scores', index=False)
-                            master_curves.to_excel(writer, sheet_name='4_Graph_Curves', index=False)
-                            master_hists.to_excel(writer, sheet_name='5_Histogram_Data', index=False)
+            if not sample_options:
+                st.info("No active 'Size' samples available. Enable at least one sample in the customization menu above.")
+            else:
+                all_combined_label = "All Active Samples (Combined)"
+                dropdown_choices = sample_options + [all_combined_label] if len(sample_options) > 1 else sample_options
+                
+                sel_col1, sel_col2 = st.columns(2)
+                with sel_col1:
+                    selected_gmm_sample = st.selectbox(
+                        "Select Sample for GMM Analysis:",
+                        dropdown_choices,
+                        key="gmm_sample_select"
+                    )
+                with sel_col2:
+                    available_gmm_channels = list(processed_data['Size'].keys())
+                    active_gmm_channels = st.multiselect(
+                        "Select Channels for GMM Analysis:",
+                        available_gmm_channels,
+                        default=available_gmm_channels,
+                        key="gmm_toggle"
+                    )
+                
+                col_set1, col_set2 = st.columns([1, 3])
+                with col_set1:
+                    max_pops = st.number_input("Max Populations to Test", 1, 6, 4, key="gmm_maxpops")
+                    gmm_bin_width = st.slider("GMM Histogram Bin Width (nm)", min_value=1, max_value=50, value=10, step=1, key="gmm_binwidth")
+                    gmm_x_max = st.number_input("GMM X-Axis Max", 100, 2000, 500, key="gmm_xmax")
+                    run_gmm_btn = st.button("🚀 Run Population Analysis", use_container_width=True)
+                
+                if run_gmm_btn:
+                    st.session_state['gmm_run'] = True
 
-                        num_channels = len(gmm_results)
+                if st.session_state.get('gmm_run', False) and active_gmm_channels:
+                    with st.spinner(f"Calculating Gaussian Mixture Models for {selected_gmm_sample}..."):
+                        gmm_results = {}
+                        master_feature_col = None
                         
-                        if num_channels == 1:
-                            # --- 1-CHANNEL LAYOUT (Strictly 1 Row) ---
-                            fig_gmm = plt.figure(figsize=(14, 5))
-                            fig_gmm.patch.set_facecolor(bg_color)
-                            
-                            ax1 = plt.subplot(1, 2, 1)
-                            ax2 = plt.subplot(1, 2, 2)
-                            
-                            ch, res = list(gmm_results.items())[0]
-                            ax1.plot(range(1, max_pops + 1), res['bic'], marker='o', linestyle='-', color=res['color'])
-                            ax1.set_xticks(range(1, max_pops + 1))  
-                            apply_custom_style(ax1, 'Model Scoring (Lowest BIC Wins)', 'Populations Tested', 'BIC Score', None, bg_color, axes_color, show_grid, draw_legend=False)
-                            
-                            min_bic, max_bic = min(res['bic']), max(res['bic'])
-                            margin = (max_bic - min_bic) * 0.05 if max_bic != min_bic else max_bic * 0.05
-                            ax1.set_ylim(min_bic - margin, max_bic + margin)
-                            
-                            res['df']['Pop_Label'] = res['df']['Population'].astype(str)
-                            pops = np.sort(res['df']['Pop_Label'].unique())
-                            
-                            # --- FIXED: Case-Insensitive Check guarantees Discrete Palettes work perfectly ---
-                            palette_name = PALETTES[palette_choice] if palette_choice != "Custom (Sample Colors)" else "viridis"
-                            discrete_palettes = ['colorblind', 'set1', 'set2', 'set3', 'deep', 'muted', 'bright', 'pastel', 'dark', 'paired', 'accent', 'dark2', 'tab10', 'tab20']
-                            
-                            if palette_name.lower() in discrete_palettes:
-                                exact_colors = sns.color_palette(palette_name, n_colors=max(1, len(pops))).as_hex()
-                                pop_color_dict = {pop: exact_colors[idx] for idx, pop in enumerate(pops)}
+                        for ch in active_gmm_channels:
+                            if selected_gmm_sample == all_combined_label:
+                                active_items = [i for i in processed_data['Size'][ch] if i['active']]
                             else:
-                                full_pal = sns.color_palette(palette_name, n_colors=256).as_hex()
-                                if len(pops) == 1:
-                                    pop_color_dict = {pops[0]: full_pal[128]}
-                                else:
-                                    indices = np.linspace(0, 255, len(pops)).astype(int)
-                                    pop_color_dict = {pop: full_pal[idx] for pop, idx in zip(pops, indices)}
+                                active_items = [
+                                    i for i in processed_data['Size'][ch]
+                                    if i['active'] and get_clean_sample_name(i['label'], ch) == selected_gmm_sample
+                                ]
+                            if not active_items: continue
                             
-                            for pop in pops:
-                                p_data = res['df'][res['df']['Pop_Label'] == pop][res['feature_col']].dropna()
-                                if len(p_data) == 0: continue
-                                c = pop_color_dict[pop]
+                            df_clean = pd.concat([i['df'] for i in active_items], ignore_index=True)
+                            base_color = active_items[0]['color']
+                            filenames_used = [i['filename'] for i in active_items]
+                            
+                            feature_col = find_data_column(df_clean, ['particle size', 'size', 'diameter'])
+                            if not feature_col: continue
+                            if master_feature_col is None: master_feature_col = feature_col
+                            
+                            df_clean[feature_col] = pd.to_numeric(df_clean[feature_col], errors='coerce')
+                            df_clean = df_clean.dropna(subset=[feature_col]).copy()
+                            df_clean = df_clean[df_clean[feature_col] > 0]
+                            if len(df_clean) < 2: continue
+                            
+                            effective_max_pops = min(max_pops, len(df_clean))
+                            X_log = np.log(df_clean[[feature_col]].values)
+                            bic_scores, models = [], []
+                            for n in range(1, effective_max_pops + 1):
+                                gmm = GaussianMixture(n_components=n, random_state=42)
+                                gmm.fit(X_log)
+                                bic_scores.append(gmm.bic(X_log))
+                                models.append(gmm)
                                 
-                                if use_kde and len(p_data) > 1:
-                                    x_line = x_vals_ext
-                                    y_line = gaussian_kde(p_data)(x_vals_ext) * len(p_data) * gmm_bin_width
-                                else:
-                                    counts, edges = np.histogram(p_data, bins=bins_ext)
-                                    centers = edges[:-1] + (gmm_bin_width / 2)
-                                    x_line = np.concatenate(([edges[0]], centers, [edges[-1]]))
-                                    y_line = np.concatenate(([0], counts, [0]))
-                                
-                                pop_lbl = f"Pop {pop}"
-                                if display_style in ["Histogram Only", "Both (Bar + Curve)"]:
-                                    ax2.hist(p_data, bins=bins_ext, histtype='step', color=c, linewidth=line_width, label=f"{pop_lbl} (Bars)" if display_style == "Histogram Only" else None)
-                                    ax2.hist(p_data, bins=bins_ext, histtype='stepfilled', color=c, alpha=0.2, linewidth=0)
-                                    
-                                if display_style in ["Smooth Curve Only", "Both (Bar + Curve)"]:
-                                    ax2.plot(x_line, y_line, color=c, linestyle='-', linewidth=line_width, label=pop_lbl)
-                                    if display_style == "Smooth Curve Only":
-                                        ax2.fill_between(x_line, 0, y_line, color=c, alpha=0.1)
-
-                            if central_marker != "None":
-                                for pop in pops:
-                                    p_data = res['df'][res['df']['Pop_Label'] == pop][res['feature_col']].dropna()
-                                    if len(p_data) > 1:
-                                        val = None
-                                        if central_marker == "Mean": val = p_data.mean()
-                                        elif central_marker == "Median": val = p_data.median()
-                                        elif central_marker == "Mode": val = calculate_stable_mode(p_data)
-                                        
-                                        if val is not None and pd.notna(val):
-                                            ax2.axvline(val, color=pop_color_dict[pop], linestyle='--', linewidth=line_width, zorder=5)
+                            best_n = np.argmin(bic_scores) + 1
+                            df_clean['Population'] = models[best_n - 1].predict(X_log) + 1
+                            total_particles = len(df_clean)
                             
-                            apply_custom_style(ax2, f"{ch} Particles Grouped into {res['best_n']} Populations", "Hydrodynamic Diameter (nm)", "Count", (0, gmm_x_max), bg_color, axes_color, show_grid, draw_legend=show_legend)
+                            summary = df_clean.groupby('Population')[feature_col].agg(
+                                Mean='mean', Median=np.median, Mode=calculate_stable_mode, 
+                                SD='std', MAD=get_mad, Count='count', Span=get_span, FWHM=get_fwhm_from_kde
+                            )
+                            summary['Percentage (%)'] = (summary['Count'] / total_particles) * 100
                             
+                            summary['Mean (nm)'] = summary['Mean'].round(1)
+                            summary['Median (nm)'] = summary['Median'].round(1)
+                            summary['Mode (nm)'] = summary['Mode'].round(1)
+                            summary['SD (nm)'] = summary['SD'].round(1)
+                            summary['MAD (nm)'] = summary['MAD'].round(1)
+                            summary['Span'] = summary['Span'].round(3)
+                            summary['FWHM (nm)'] = summary['FWHM'].round(1)
+                            summary = summary.drop(columns=['Mean', 'Median', 'Mode', 'SD', 'MAD', 'FWHM']).reset_index()
+                            summary.insert(0, 'Channel', ch)
+                            
+                            gmm_results[ch] = {
+                                'df': df_clean, 'summary': summary, 'bic': bic_scores, 
+                                'best_n': best_n, 'color': base_color, 'filenames': filenames_used,
+                                'feature_col': feature_col, 'tested_pops': effective_max_pops
+                            }
+                        
+                        if not gmm_results:
+                            st.warning(f"No valid particles found for '{selected_gmm_sample}' in the selected channels.")
                         else:
-                            # --- MULTI-CHANNEL LAYOUT (Strict Grid Layout) ---
-                            total_rows = num_channels + 1
-                            fig_gmm = plt.figure(figsize=(14, 5 * total_rows))
-                            fig_gmm.patch.set_facecolor(bg_color)
-                            
-                            gs = fig_gmm.add_gridspec(total_rows, 2)
-                            ax1 = fig_gmm.add_subplot(gs[0, 0])
-                            ax2 = fig_gmm.add_subplot(gs[0, 1])
+                            global_stats_list = []
+                            scatter_data = gmm_results['Scatter']['df'][gmm_results['Scatter']['feature_col']].dropna() if 'Scatter' in gmm_results else None
                             
                             for ch, res in gmm_results.items():
-                                c = res['color']
-                                ax1.plot(range(1, max_pops + 1), res['bic'], marker='o', linestyle='-', color=c, label=ch)
-                                plot_custom_distribution(ax2, res['df'], res['feature_col'], bins_ext, x_vals_ext, gmm_bin_width, c, '-', line_width, ch, display_style)
+                                f_col = res['feature_col']
+                                ch_data = res['df'][f_col].dropna()
+                                ch_count = len(ch_data)
+                                ch_median = ch_data.median()
+                                pos_rate_str = "N/A"
+                                stat_results = {}
+                                
+                                if ch != 'Scatter' and scatter_data is not None:
+                                    pos_rate = (ch_count / len(scatter_data)) * 100
+                                    pos_rate_str = f"{pos_rate:.1f}%*"
+                                    stat_results = run_stats_comparisons(scatter_data, ch_data)
+                                
+                                global_row = {'Sample': selected_gmm_sample, 'Channel': ch, 'Total Particle Count': ch_count, 'Global Median Size (nm)': round(ch_median, 2), 'Positivity Rate': pos_rate_str}
+                                global_row.update(stat_results)
+                                global_stats_list.append(global_row)
                             
-                            ax1.set_xticks(range(1, max_pops + 1)) 
-                            apply_custom_style(ax1, 'Model Scoring (Lowest BIC Wins)', 'Populations Tested', 'BIC Score', None, bg_color, axes_color, show_grid, draw_legend=False)
+                            st.markdown(f"### 📊 Global Overview — {selected_gmm_sample}")
+                            if len(gmm_results) > 1: st.caption("* Positivity rate is calculated by particle count ratios, not true co-localization.")
+                            st.dataframe(pd.DataFrame(global_stats_list), use_container_width=True)
                             
-                            all_bics = [b for r in gmm_results.values() for b in r['bic']]
-                            min_bic, max_bic = min(all_bics), max(all_bics)
-                            margin = (max_bic - min_bic) * 0.05 if max_bic != min_bic else max_bic * 0.05
-                            ax1.set_ylim(min_bic - margin, max_bic + margin)
+                            st.markdown(f"### 🧬 Sub-Population Details — {selected_gmm_sample}")
+                            for ch in gmm_results:
+                                st.markdown(f"**{ch} Channel Breakdown:**")
+                                st.dataframe(gmm_results[ch]['summary'], use_container_width=True)
                             
-                            apply_custom_style(ax2, "Multi-Channel Size Distribution Overlay", "Hydrodynamic Diameter (nm)", "Count", (0, gmm_x_max), bg_color, axes_color, show_grid, draw_legend=show_legend)
+                            min_val_ext, max_val_ext = 0, gmm_x_max
+                            x_vals_ext = np.linspace(min_val_ext, max_val_ext, 500)
+                            master_curves = pd.DataFrame({'Hydrodynamic Diameter (nm)': x_vals_ext})
+                            bins_ext = np.arange(min_val_ext, max_val_ext + gmm_bin_width, gmm_bin_width)
+                            master_hists = pd.DataFrame({'Bin_Start (nm)': bins_ext[:-1], 'Bin_End (nm)': bins_ext[1:]})
                             
-                            for i, (ch, res) in enumerate(gmm_results.items()):
-                                ax_sub = fig_gmm.add_subplot(gs[i + 1, :])
+                            for ch, res in gmm_results.items():
+                                df_ch, f_col, best_n = res['df'], res['feature_col'], res['best_n']
+                                if len(df_ch) > 1: master_curves[f'{ch}_Total_Density'] = gaussian_kde(df_ch[f_col])(x_vals_ext) * len(df_ch)
+                                master_hists[f'{ch}_Total_Count'], _ = np.histogram(df_ch[f_col], bins=bins_ext)
+                                for pop in range(1, best_n + 1):
+                                    pop_data = df_ch[df_ch['Population'] == pop][f_col]
+                                    if len(pop_data) > 1: master_curves[f'{ch}_Pop_{pop}_Density'] = gaussian_kde(pop_data)(x_vals_ext) * len(pop_data)
+                                    counts_pop, _ = np.histogram(pop_data, bins=bins_ext)
+                                    master_hists[f'{ch}_Pop_{pop}_Count'] = counts_pop
+
+                            safe_sample_slug = "".join(c if c.isalnum() or c in ('-', '_') else '_' for c in selected_gmm_sample).strip('_')
+                            dynamic_excel_name = f"{safe_sample_slug}_Population_Analysis.xlsx"
+                            excel_buffer = io.BytesIO()
+                            with pd.ExcelWriter(excel_buffer, engine='openpyxl') as writer:
+                                pd.concat([pd.DataFrame(global_stats_list), pd.DataFrame({'Sample': ['*Positivity result not based on colocalization analysis']})], ignore_index=True).to_excel(writer, sheet_name='1_Global_Stats', index=False)
+                                pd.concat([res['summary'] for res in gmm_results.values()], ignore_index=True).to_excel(writer, sheet_name='2_Population_Summary', index=False)
+                                max_tested = max(res['tested_pops'] for res in gmm_results.values())
+                                master_bic = pd.DataFrame({'Number of Populations Tested': range(1, max_tested + 1)})
+                                for ch, res in gmm_results.items():
+                                    padded_bic = res['bic'] + [np.nan] * (max_tested - len(res['bic']))
+                                    master_bic[f'{ch} BIC Score'] = padded_bic
+                                master_bic.to_excel(writer, sheet_name='3_BIC_Scores', index=False)
+                                master_curves.to_excel(writer, sheet_name='4_Graph_Curves', index=False)
+                                master_hists.to_excel(writer, sheet_name='5_Histogram_Data', index=False)
+
+                            num_channels = len(gmm_results)
+                            
+                            if num_channels == 1:
+                                # --- 1-CHANNEL LAYOUT (Strictly 1 Row) ---
+                                fig_gmm = plt.figure(figsize=(14, 5))
+                                fig_gmm.patch.set_facecolor(bg_color)
+                                
+                                ax1 = plt.subplot(1, 2, 1)
+                                ax2 = plt.subplot(1, 2, 2)
+                                
+                                ch, res = list(gmm_results.items())[0]
+                                tested_range = range(1, res['tested_pops'] + 1)
+                                ax1.plot(tested_range, res['bic'], marker='o', linestyle='-', color=res['color'])
+                                ax1.set_xticks(tested_range)  
+                                apply_custom_style(ax1, 'Model Scoring (Lowest BIC Wins)', 'Populations Tested', 'BIC Score', None, bg_color, axes_color, show_grid, draw_legend=False)
+                                
+                                min_bic, max_bic = min(res['bic']), max(res['bic'])
+                                margin = (max_bic - min_bic) * 0.05 if max_bic != min_bic else abs(max_bic) * 0.05 + 1
+                                ax1.set_ylim(min_bic - margin, max_bic + margin)
                                 
                                 res['df']['Pop_Label'] = res['df']['Population'].astype(str)
                                 pops = np.sort(res['df']['Pop_Label'].unique())
                                 
-                                # --- FIXED: Case-Insensitive Check guarantees Discrete Palettes work perfectly ---
                                 palette_name = PALETTES[palette_choice] if palette_choice != "Custom (Sample Colors)" else "viridis"
                                 discrete_palettes = ['colorblind', 'set1', 'set2', 'set3', 'deep', 'muted', 'bright', 'pastel', 'dark', 'paired', 'accent', 'dark2', 'tab10', 'tab20']
                                 
@@ -1691,14 +1653,14 @@ else:
                                     
                                     pop_lbl = f"Pop {pop}"
                                     if display_style in ["Histogram Only", "Both (Bar + Curve)"]:
-                                        ax_sub.hist(p_data, bins=bins_ext, histtype='step', color=c, linewidth=line_width, label=f"{pop_lbl} (Bars)" if display_style == "Histogram Only" else None)
-                                        ax_sub.hist(p_data, bins=bins_ext, histtype='stepfilled', color=c, alpha=0.2, linewidth=0)
+                                        ax2.hist(p_data, bins=bins_ext, histtype='step', color=c, linewidth=line_width, label=f"{pop_lbl} (Bars)" if display_style == "Histogram Only" else None)
+                                        ax2.hist(p_data, bins=bins_ext, histtype='stepfilled', color=c, alpha=0.2, linewidth=0)
                                         
                                     if display_style in ["Smooth Curve Only", "Both (Bar + Curve)"]:
-                                        ax_sub.plot(x_line, y_line, color=c, linestyle='-', linewidth=line_width, label=pop_lbl)
+                                        ax2.plot(x_line, y_line, color=c, linestyle='-', linewidth=line_width, label=pop_lbl)
                                         if display_style == "Smooth Curve Only":
-                                            ax_sub.fill_between(x_line, 0, y_line, color=c, alpha=0.1)
-                                
+                                            ax2.fill_between(x_line, 0, y_line, color=c, alpha=0.1)
+
                                 if central_marker != "None":
                                     for pop in pops:
                                         p_data = res['df'][res['df']['Pop_Label'] == pop][res['feature_col']].dropna()
@@ -1709,21 +1671,105 @@ else:
                                             elif central_marker == "Mode": val = calculate_stable_mode(p_data)
                                             
                                             if val is not None and pd.notna(val):
-                                                ax_sub.axvline(val, color=pop_color_dict[pop], linestyle='--', linewidth=line_width, zorder=5)
+                                                ax2.axvline(val, color=pop_color_dict[pop], linestyle='--', linewidth=line_width, zorder=5)
+                                
+                                apply_custom_style(ax2, f"{selected_gmm_sample} ({ch}): {res['best_n']} Populations", "Hydrodynamic Diameter (nm)", "Count", (0, gmm_x_max), bg_color, axes_color, show_grid, draw_legend=show_legend)
+                                
+                            else:
+                                # --- MULTI-CHANNEL LAYOUT (Strict Grid Layout) ---
+                                total_rows = num_channels + 1
+                                fig_gmm = plt.figure(figsize=(14, 5 * total_rows))
+                                fig_gmm.patch.set_facecolor(bg_color)
+                                
+                                gs = fig_gmm.add_gridspec(total_rows, 2)
+                                ax1 = fig_gmm.add_subplot(gs[0, 0])
+                                ax2 = fig_gmm.add_subplot(gs[0, 1])
+                                
+                                max_tested = max(res['tested_pops'] for res in gmm_results.values())
+                                for ch, res in gmm_results.items():
+                                    c = res['color']
+                                    ax1.plot(range(1, res['tested_pops'] + 1), res['bic'], marker='o', linestyle='-', color=c, label=ch)
+                                    plot_custom_distribution(ax2, res['df'], res['feature_col'], bins_ext, x_vals_ext, gmm_bin_width, c, '-', line_width, ch, display_style)
+                                
+                                ax1.set_xticks(range(1, max_tested + 1)) 
+                                apply_custom_style(ax1, 'Model Scoring (Lowest BIC Wins)', 'Populations Tested', 'BIC Score', None, bg_color, axes_color, show_grid, draw_legend=False)
+                                
+                                all_bics = [b for r in gmm_results.values() for b in r['bic']]
+                                min_bic, max_bic = min(all_bics), max(all_bics)
+                                margin = (max_bic - min_bic) * 0.05 if max_bic != min_bic else abs(max_bic) * 0.05 + 1
+                                ax1.set_ylim(min_bic - margin, max_bic + margin)
+                                
+                                apply_custom_style(ax2, f"{selected_gmm_sample} — Channel Overlay", "Hydrodynamic Diameter (nm)", "Count", (0, gmm_x_max), bg_color, axes_color, show_grid, draw_legend=show_legend)
+                                
+                                for i, (ch, res) in enumerate(gmm_results.items()):
+                                    ax_sub = fig_gmm.add_subplot(gs[i + 1, :])
+                                    
+                                    res['df']['Pop_Label'] = res['df']['Population'].astype(str)
+                                    pops = np.sort(res['df']['Pop_Label'].unique())
+                                    
+                                    palette_name = PALETTES[palette_choice] if palette_choice != "Custom (Sample Colors)" else "viridis"
+                                    discrete_palettes = ['colorblind', 'set1', 'set2', 'set3', 'deep', 'muted', 'bright', 'pastel', 'dark', 'paired', 'accent', 'dark2', 'tab10', 'tab20']
+                                    
+                                    if palette_name.lower() in discrete_palettes:
+                                        exact_colors = sns.color_palette(palette_name, n_colors=max(1, len(pops))).as_hex()
+                                        pop_color_dict = {pop: exact_colors[idx] for idx, pop in enumerate(pops)}
+                                    else:
+                                        full_pal = sns.color_palette(palette_name, n_colors=256).as_hex()
+                                        if len(pops) == 1:
+                                            pop_color_dict = {pops[0]: full_pal[128]}
+                                        else:
+                                            indices = np.linspace(0, 255, len(pops)).astype(int)
+                                            pop_color_dict = {pop: full_pal[idx] for pop, idx in zip(pops, indices)}
+                                    
+                                    for pop in pops:
+                                        p_data = res['df'][res['df']['Pop_Label'] == pop][res['feature_col']].dropna()
+                                        if len(p_data) == 0: continue
+                                        c = pop_color_dict[pop]
+                                        
+                                        if use_kde and len(p_data) > 1:
+                                            x_line = x_vals_ext
+                                            y_line = gaussian_kde(p_data)(x_vals_ext) * len(p_data) * gmm_bin_width
+                                        else:
+                                            counts, edges = np.histogram(p_data, bins=bins_ext)
+                                            centers = edges[:-1] + (gmm_bin_width / 2)
+                                            x_line = np.concatenate(([edges[0]], centers, [edges[-1]]))
+                                            y_line = np.concatenate(([0], counts, [0]))
+                                        
+                                        pop_lbl = f"Pop {pop}"
+                                        if display_style in ["Histogram Only", "Both (Bar + Curve)"]:
+                                            ax_sub.hist(p_data, bins=bins_ext, histtype='step', color=c, linewidth=line_width, label=f"{pop_lbl} (Bars)" if display_style == "Histogram Only" else None)
+                                            ax_sub.hist(p_data, bins=bins_ext, histtype='stepfilled', color=c, alpha=0.2, linewidth=0)
+                                            
+                                        if display_style in ["Smooth Curve Only", "Both (Bar + Curve)"]:
+                                            ax_sub.plot(x_line, y_line, color=c, linestyle='-', linewidth=line_width, label=pop_lbl)
+                                            if display_style == "Smooth Curve Only":
+                                                ax_sub.fill_between(x_line, 0, y_line, color=c, alpha=0.1)
+                                    
+                                    if central_marker != "None":
+                                        for pop in pops:
+                                            p_data = res['df'][res['df']['Pop_Label'] == pop][res['feature_col']].dropna()
+                                            if len(p_data) > 1:
+                                                val = None
+                                                if central_marker == "Mean": val = p_data.mean()
+                                                elif central_marker == "Median": val = p_data.median()
+                                                elif central_marker == "Mode": val = calculate_stable_mode(p_data)
                                                 
-                                apply_custom_style(ax_sub, f"Sub-population Breakdown: {ch} ({res['best_n']} Populations Found)", "Hydrodynamic Diameter (nm)", "Count", (0, gmm_x_max), bg_color, axes_color, show_grid, draw_legend=show_legend)
+                                                if val is not None and pd.notna(val):
+                                                    ax_sub.axvline(val, color=pop_color_dict[pop], linestyle='--', linewidth=line_width, zorder=5)
+                                                    
+                                    apply_custom_style(ax_sub, f"Sub-population Breakdown: {ch} ({res['best_n']} Populations Found)", "Hydrodynamic Diameter (nm)", "Count", (0, gmm_x_max), bg_color, axes_color, show_grid, draw_legend=show_legend)
 
-                        plt.tight_layout()
-                        st.pyplot(fig_gmm)
-                        create_download_buttons(fig_gmm, "GMM_Population_Analysis")
-                        
-                        st.download_button(
-                            label="📥 Download Excel Statistics Data",
-                            data=excel_buffer.getvalue(),
-                            file_name=dynamic_excel_name,
-                            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                            use_container_width=True
-                        )
+                            plt.tight_layout()
+                            st.pyplot(fig_gmm)
+                            create_download_buttons(fig_gmm, f"GMM_Population_Analysis_{safe_sample_slug}")
+                            
+                            st.download_button(
+                                label="📥 Download Excel Statistics Data",
+                                data=excel_buffer.getvalue(),
+                                file_name=dynamic_excel_name,
+                                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                use_container_width=True
+                            )
 
     # ==========================================
     # TAB 5: COLOCALIZATION
